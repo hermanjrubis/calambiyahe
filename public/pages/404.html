@@ -17,6 +17,8 @@
         }
         .card { width: 100%; max-width: 440px; background: #FFFFFF; border: 1px solid var(--line); border-radius: 20px; padding: 32px 28px; text-align: center; }
         .logo { height: 36px; width: auto; margin-bottom: 24px; }
+        .routie-404 { width: 132px; height: 96px; margin: 0 auto 14px; }
+        .routie-404:empty { display: none; }
         .code { display: inline-block; font-family: 'Sora', sans-serif; font-weight: 700; font-size: 14px; color: var(--brand); background: var(--soft); border-radius: 999px; padding: 4px 12px; margin-bottom: 14px; }
         h1 { font-family: 'Sora', sans-serif; font-weight: 700; font-size: 24px; line-height: 1.3; margin-bottom: 10px; }
         p { font-size: 16px; line-height: 1.55; color: var(--muted); }
@@ -31,6 +33,7 @@
 <body>
     <main class="card">
         <a href="/"><img class="logo" src="/assets/logo-header-blue.webp" alt="Calzada" width="103" height="36"></a>
+        <div class="routie-404" data-routie="oops" aria-hidden="true"></div>
         <div class="code">404</div>
         <h1>This page doesn't exist</h1>
         <p>The link may be old or mistyped.</p>
@@ -41,5 +44,6 @@
             <a class="btn btn-secondary" href="/">Home</a>
         </div>
     </main>
+    <script src="/js/routie-live.js?v=1.0.0"></script>
 </body>
 </html>

@@ -6562,7 +6562,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const ICON_JEEP = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="10" rx="2"/><path d="M3 11h18M7 16v2M17 16v2M7 6V4h10v2"/></svg>';
                 const ICON_FLAG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg>';
                 const row = (icon, w1, w2, last) => `<div class="sk-leg-row${last ? ' is-last' : ''}" aria-hidden="true"><span class="sk-leg-time skeleton"></span><span class="sk-leg-node"></span><span class="sk-leg-text"><span class="skeleton sk-leg-line" style="width:${w1}%"></span><span class="skeleton sk-leg-line sk-leg-line--sub" style="width:${w2}%"></span></span></div>`;
-                legs.innerHTML = '<div class="sk-legs">' + row(ICON_WALK, 62, 38) + row(ICON_JEEP, 80, 52) + row(ICON_WALK, 55, 30) + row(ICON_FLAG, 48, 0, true) + '</div>';
+                legs.innerHTML = '<div class="czr-finding" data-routie-scene="finding" aria-hidden="true"></div><div class="sk-legs">' + row(ICON_WALK, 62, 38) + row(ICON_JEEP, 80, 52) + row(ICON_WALK, 55, 30) + row(ICON_FLAG, 48, 0, true) + '</div>';
             }
         };
 

@@ -408,7 +408,8 @@
         }
     };
 
-    const loadingRows = () => `<div class="cps-loading" role="presentation">${'<div class="cps-sk-row"><span class="skeleton cps-sk-tile"></span><span class="cps-sk-lines"><span class="skeleton cps-sk-line"></span><span class="skeleton cps-sk-line cps-sk-line--short"></span></span></div>'.repeat(2)}</div>`;
+    // Routie thinking (drawn by js/routie-live.js when the page loads it; empty otherwise) while nothing is listed yet
+    const loadingRows = (withRoutie) => `<div class="cps-loading" role="presentation">${withRoutie ? '<div class="czr-think-row" data-routie="think" aria-hidden="true"></div>' : ''}${'<div class="cps-sk-row"><span class="skeleton cps-sk-tile"></span><span class="cps-sk-lines"><span class="skeleton cps-sk-line"></span><span class="skeleton cps-sk-line cps-sk-line--short"></span></span></div>'.repeat(2)}</div>`;
 
     // While typing: "In Calzada", then "More places"
     const renderResults = (query, local, external, state) => {
@@ -421,7 +422,7 @@
             html += local.map(add).join('');
         }
         if (state === 'loading') {
-            html += section(tr('search.more_places', 'More places')) + loadingRows();
+            html += section(tr('search.more_places', 'More places')) + loadingRows(!local.length);
         } else if (external.length) {
             html += section(tr('search.more_places', 'More places')) + external.map(add).join('');
         }
