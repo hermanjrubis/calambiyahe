@@ -87,10 +87,9 @@
         s.push('<rect x="424" y="134" width="54" height="128" fill="' + B + '"/><path d="M432 146 L470 146 L470 248 L432 248 Z" fill="' + C.navy + '"/>' + head(452, 158));
         s.push('<rect x="424" y="262" width="66" height="5" rx="2" fill="' + C.chrome3 + '"/>');
         s.push('<path d="M476 134 L492 134 L500 204 L478 204 Z" fill="' + C.chrome2 + '"/><path d="M480 140 L489 140 L495 198 L482 198 Z" fill="' + C.glass + '"/>');
-        s.push('<path d="M34 124 Q34 116 44 116 L496 116 Q512 116 516 126 L516 134 L34 134 Z" fill="#fff"/><rect x="34" y="131" width="482" height="3" fill="' + C.chrome2 + '"/>');
+        s.push('<path d="M34 124 Q34 116 44 116 L496 116 Q512 116 516 126 L516 134 L34 134 Z" fill="' + C.chrome + '" stroke="' + C.chrome2 + '" stroke-width="1.5"/><rect x="40" y="118" width="460" height="2.5" rx="1" fill="#fff"/><rect x="34" y="131" width="482" height="3" fill="' + C.chrome2 + '"/>');
         s.push('<rect x="60" y="104" width="340" height="4" rx="2" fill="' + C.chrome3 + '"/>');
         for (x = 68; x < 400; x += 48) s.push('<rect x="' + x + '" y="106" width="4" height="10" fill="' + C.chrome3 + '"/>');
-        s.push('<rect x="408" y="90" width="66" height="22" rx="3" fill="' + C.navy + '"/>');
         s.push('<path d="M478 204 L566 206 Q576 206 576 216 L576 246 L478 246 Z" fill="' + B + '"/>' + horse(548, 205, 0.62) + horse(566, 205, 0.62));
         s.push('<rect x="574" y="204" width="10" height="46" rx="2" fill="' + C.chrome3 + '"/><circle cx="584" cy="222" r="10" fill="' + C.chrome2 + '"/><circle cx="586" cy="222" r="6" fill="#FFF3B8"/>');
         s.push('<path d="M468 262 L472 244 Q474 236 484 236 L560 236 Q586 236 594 254 L596 262 Z" fill="' + B + '"/>');
