@@ -6,6 +6,10 @@
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
     "start": "node server.js",
+    "cf:dev": "cf dev",
+    "cf:build": "cf build",
+    "cf:preview": "cf build && vite preview",
+    "cf:deploy": "cf deploy",
     "generate:360": "node scripts/generate-360-manifest.js",
     "manifest:360": "node scripts/generate-360-manifest.js",
     "link:360": "node scripts/link-places-to-360.js"
@@ -36,11 +40,14 @@
     "pbf": "^3.3.0"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.2.3",
     "@firebase/rules-unit-testing": "^6.0.0",
     "@turf/turf": "^7.4.0",
+    "cf": "^1.4.0",
     "ffmpeg-static": "^5.3.0",
     "playwright": "^1.64.1",
-    "sharp": "^0.34.5"
+    "sharp": "^0.34.5",
+    "vite": "^8.4.6"
   },
   "overrides": {
     "jose": "^4.15.9"

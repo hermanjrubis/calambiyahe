@@ -3,6 +3,11 @@
 .env.local
 .env.production
 !.env.example
+.dev.vars
+.dev.vars.*
+.cloudflare-secrets.json
+.cloudflare/
+.wrangler/
 node_modules/
 .DS_Store
 dist/

@@ -1,94 +1,139 @@
 /**
- * Cloudinary upload helper.
+ * Cloudinary upload helper (Node.js & Cloudflare Workers compatible).
  *
- * Uploads are SIGNED and happen here on the server: the browser posts the file to an
- * authenticated Express route, the route hands the buffer to uploadBuffer() below, and
- * only CLOUDINARY_API_SECRET-signed requests ever reach Cloudinary. The secret is never
- * sent to the client and there is no unsigned upload preset to leak.
- *
- * Why this exists: the upload routes used to write files to the server's own disk and
- * store a relative "/uploads/..." path in Firestore. That works on a laptop and breaks
- * everywhere else - Vercel's filesystem is read-only and ephemeral, and public/uploads
- * is gitignored, so those paths 404 in production and every image renders broken.
- * Storing the Cloudinary secure_url instead gives Firestore an absolute https URL that
- * any deployment can serve.
+ * Uses native Web Fetch + FormData + SHA-1 request signing instead of the Node-only
+ * cloudinary SDK or sharp native binaries, so it runs identically in Node.js and
+ * Cloudflare Workers. Image downscaling (e.g. maxDim: 512 or 1280) is performed
+ * via Cloudinary incoming transformations (`c_limit,w_<maxDim>,h_<maxDim>`).
  */
 
-const { v2: cloudinary } = require('cloudinary');
+const crypto = require('crypto');
 
-let configured = false;
-
-/**
- * Returns true when all three Cloudinary variables are present, so callers can fail with
- * a clear message instead of a confusing Cloudinary error.
- */
-function isConfigured() {
-    return Boolean(
-        process.env.CLOUDINARY_CLOUD_NAME &&
-        process.env.CLOUDINARY_API_KEY &&
-        process.env.CLOUDINARY_API_SECRET
-    );
+function getCredentials() {
+    const cloudName = String(process.env.CLOUDINARY_CLOUD_NAME || '').trim();
+    const apiKey = String(process.env.CLOUDINARY_API_KEY || '').trim();
+    const apiSecret = String(process.env.CLOUDINARY_API_SECRET || '')
+        .trim()
+        .replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '');
+    return { cloudName, apiKey, apiSecret };
 }
 
-function configure() {
-    if (configured) return;
-    cloudinary.config({
-        cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
-        api_key: process.env.CLOUDINARY_API_KEY,
-        // Trim any stray wrapping characters: the secret is routinely pasted out of the
-        // Cloudinary dashboard with brackets or quotes around it, which yields a
-        // confusing "api_secret mismatch" rather than an obviously malformed value.
-        api_secret: String(process.env.CLOUDINARY_API_SECRET || '')
-            .trim()
-            .replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, ''),
-        secure: true
-    });
-    configured = true;
+/**
+ * Returns true when all three Cloudinary variables are present.
+ */
+function isConfigured() {
+    const { cloudName, apiKey, apiSecret } = getCredentials();
+    return Boolean(cloudName && apiKey && apiSecret);
+}
+
+/**
+ * Equivalent to cloudinary.utils.api_sign_request(paramsToSign, apiSecret).
+ */
+function signCloudinaryParams(paramsToSign, apiSecret) {
+    const entries = Object.keys(paramsToSign || {})
+        .filter((k) => {
+            if (k === 'file' || k === 'cloud_name' || k === 'resource_type' || k === 'api_key') return false;
+            const v = paramsToSign[k];
+            return v !== undefined && v !== null && v !== '';
+        })
+        .sort()
+        .map((k) => {
+            const v = paramsToSign[k];
+            const serialized = Array.isArray(v) ? v.join(',') : String(v);
+            return `${k}=${serialized}`;
+        });
+
+    const toSign = entries.join('&') + apiSecret;
+    return crypto.createHash('sha1').update(toSign, 'utf8').digest('hex');
 }
 
 /**
  * Uploads one image buffer and resolves to its https secure_url.
  *
- * @param {Buffer} buffer    the validated image bytes
- * @param {string} folder    Cloudinary folder, e.g. "calzada/posts/<postId>"
- * @param {string} publicId  filename within that folder (no extension)
+ * @param {Buffer|Uint8Array} buffer   the validated image bytes
+ * @param {string} folder              Cloudinary folder, e.g. "calzada/posts/<postId>"
+ * @param {string} publicId            filename within that folder (no extension)
+ * @param {{ maxDim?: number, mimeType?: string }} [options]
  * @returns {Promise<{url: string, publicId: string}>}
  */
-function uploadBuffer(buffer, folder, publicId) {
-    configure();
-    return new Promise((resolve, reject) => {
-        const stream = cloudinary.uploader.upload_stream(
-            {
-                folder,
-                public_id: publicId,
-                resource_type: 'image',
-                overwrite: true,
-                // Let Cloudinary pick the best format and a sane quality for the browser
-                // asking for it; the originals are often multi-megabyte phone photos.
-                transformation: [{ quality: 'auto', fetch_format: 'auto' }]
-            },
-            (err, result) => {
-                if (err) return reject(err);
-                if (!result || !result.secure_url) return reject(new Error('Cloudinary returned no secure_url'));
-                resolve({ url: result.secure_url, publicId: result.public_id });
-            }
-        );
-        stream.end(buffer);
-    });
+async function uploadBuffer(buffer, folder, publicId, options = {}) {
+    const { cloudName, apiKey, apiSecret } = getCredentials();
+    if (!cloudName || !apiKey || !apiSecret) {
+        throw new Error('Cloudinary credentials are not configured');
+    }
+
+    const timestamp = String(Math.round(Date.now() / 1000));
+    const maxDim = Number(options.maxDim) > 0 ? Math.round(Number(options.maxDim)) : 0;
+    const transformation = maxDim > 0
+        ? `c_limit,w_${maxDim},h_${maxDim}/q_auto,f_auto`
+        : 'q_auto,f_auto';
+
+    const paramsToSign = {
+        folder,
+        overwrite: 'true',
+        public_id: publicId,
+        timestamp,
+        transformation
+    };
+
+    const signature = signCloudinaryParams(paramsToSign, apiSecret);
+
+    const form = new FormData();
+    const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    const blob = new Blob([bytes], { type: options.mimeType || 'application/octet-stream' });
+    form.append('file', blob, `${publicId}.img`);
+    form.append('api_key', apiKey);
+    form.append('signature', signature);
+    for (const [k, v] of Object.entries(paramsToSign)) {
+        form.append(k, String(v));
+    }
+
+    const endpoint = `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/image/upload`;
+    const resp = await fetch(endpoint, { method: 'POST', body: form });
+    let result = null;
+    try {
+        result = await resp.json();
+    } catch (_) {
+        result = null;
+    }
+
+    if (!resp.ok) {
+        const msg = (result && result.error && result.error.message) || `Cloudinary upload failed (HTTP ${resp.status})`;
+        throw new Error(msg);
+    }
+    if (!result || !result.secure_url) {
+        throw new Error('Cloudinary returned no secure_url');
+    }
+    return { url: result.secure_url, publicId: result.public_id };
 }
 
 /**
- * Best-effort delete. Used when a business replaces its avatar or a post is removed.
- * Never throws: losing track of one orphaned asset must not fail the user's request.
+ * Best-effort delete. Never throws.
  */
 async function destroyByUrl(secureUrl) {
     if (!isConfigured() || typeof secureUrl !== 'string') return false;
     const publicId = publicIdFromUrl(secureUrl);
     if (!publicId) return false;
     try {
-        configure();
-        await cloudinary.uploader.destroy(publicId, { resource_type: 'image' });
-        return true;
+        const { cloudName, apiKey, apiSecret } = getCredentials();
+        const timestamp = String(Math.round(Date.now() / 1000));
+        const paramsToSign = { public_id: publicId, timestamp };
+        const signature = signCloudinaryParams(paramsToSign, apiSecret);
+
+        const body = new URLSearchParams({
+            public_id: publicId,
+            timestamp,
+            api_key: apiKey,
+            signature
+        });
+
+        const endpoint = `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/image/destroy`;
+        const resp = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: body.toString()
+        });
+        return resp.ok;
     } catch (err) {
         console.warn('Cloudinary delete failed (ignored):', err.message);
         return false;
@@ -96,8 +141,7 @@ async function destroyByUrl(secureUrl) {
 }
 
 /**
- * Recovers the public_id from a delivery URL, i.e. everything after the /upload/<version>/
- * segment and before the extension. Returns null for anything that isn't ours.
+ * Recovers the public_id from a delivery URL.
  */
 function publicIdFromUrl(secureUrl) {
     if (typeof secureUrl !== 'string') return null;
@@ -105,4 +149,4 @@ function publicIdFromUrl(secureUrl) {
     return match ? match[1] : null;
 }
 
-module.exports = { uploadBuffer, destroyByUrl, publicIdFromUrl, isConfigured };
+module.exports = { uploadBuffer, destroyByUrl, publicIdFromUrl, isConfigured, signCloudinaryParams };

@@ -7,11 +7,18 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const multer = require('multer');
-const sharp = require('sharp');
-require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
+try {
+    if (typeof fs.existsSync === 'function' && fs.existsSync(path.resolve(__dirname, '../.env'))) {
+        require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
+    }
+} catch (_) { /* Cloudflare Workers provides env via bindings/process.env */ }
 
-if (!process.env.GROQ_API_KEY) {
-    console.error('GROO_API_KEY missing in .env');
+const IS_EARLY_WORKERS =
+    (typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers') ||
+    typeof globalThis.WebSocketPair !== 'undefined';
+
+if (!IS_EARLY_WORKERS && !process.env.GROQ_API_KEY) {
+    console.error('GROQ_API_KEY missing in .env');
 }
 
 
@@ -28,7 +35,12 @@ const allowedOrigins = [
 
 app.use(cors({
     origin: function (origin, callback) {
-        if (!origin || allowedOrigins.includes(origin)) {
+        if (
+            !origin ||
+            allowedOrigins.includes(origin) ||
+            /^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$/i.test(origin) ||
+            /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)
+        ) {
             return callback(null, true);
         }
         return callback(new Error('Not allowed by CORS'));
@@ -66,13 +78,28 @@ app.use('/api', (req, res, next) => {
     next();
 });
 
-// Enable compression before static assets
-app.use(compression());
+// Enable compression before static assets (local Node only; Cloudflare Edge handles Brotli/Gzip natively)
+if (!IS_EARLY_WORKERS) {
+    app.use(compression());
+}
 
-const staticPublicPath = fs.existsSync(path.join(__dirname, '../public'))
+const IS_WORKERS_RUNTIME =
+    (typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers') ||
+    typeof globalThis.WebSocketPair !== 'undefined';
+
+let hasLocalPublicDir = false;
+try {
+    hasLocalPublicDir = !IS_WORKERS_RUNTIME && typeof fs.existsSync === 'function' && fs.existsSync(path.join(__dirname, '../public'));
+} catch (_) {
+    hasLocalPublicDir = false;
+}
+
+const staticPublicPath = hasLocalPublicDir
     ? path.join(__dirname, '../public')
-    : path.join(process.cwd(), 'public');
-console.log('Serving static files from:', staticPublicPath);
+    : path.join(process.cwd ? process.cwd() : '/', 'public');
+if (hasLocalPublicDir) {
+    console.log('Serving static files from:', staticPublicPath);
+}
 
 const staticOptions = {
     etag: true,
@@ -87,24 +114,25 @@ const staticOptions = {
     }
 };
 
-// Pages are served extension-less so local dev matches production, where vercel.json
-// rewrites /about to /pages/about.html. Without `extensions` the clean URLs would 404
-// under `node server/server.js` even though they work once deployed.
+// Pages are served extension-less so local dev matches production.
+// On Cloudflare Workers, static files are served directly via Workers Static Assets (env.ASSETS).
 const pageStaticOptions = { ...staticOptions, extensions: ['html'] };
 
-app.use(express.static(staticPublicPath, staticOptions));
-app.use(express.static(path.join(staticPublicPath, 'pages'), pageStaticOptions));
-app.use('/public', express.static(staticPublicPath, staticOptions));
-app.use('/pages', express.static(path.join(staticPublicPath, 'pages'), pageStaticOptions));
-app.use('/uploads', express.static(path.join(staticPublicPath, 'uploads'), staticOptions));
+if (hasLocalPublicDir) {
+    app.use(express.static(staticPublicPath, staticOptions));
+    app.use(express.static(path.join(staticPublicPath, 'pages'), pageStaticOptions));
+    app.use('/public', express.static(staticPublicPath, staticOptions));
+    app.use('/pages', express.static(path.join(staticPublicPath, 'pages'), pageStaticOptions));
+    app.use('/uploads', express.static(path.join(staticPublicPath, 'uploads'), staticOptions));
 
-app.get('/', (req, res) => {
-    const indexPath = fs.existsSync(path.join(staticPublicPath, 'pages/index.html'))
-        ? path.join(staticPublicPath, 'pages/index.html')
-        : path.join(process.cwd(), 'public/pages/index.html');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.sendFile(indexPath);
-});
+    app.get('/', (req, res) => {
+        const indexPath = fs.existsSync(path.join(staticPublicPath, 'pages/index.html'))
+            ? path.join(staticPublicPath, 'pages/index.html')
+            : path.join(process.cwd(), 'public/pages/index.html');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.sendFile(indexPath);
+    });
+}
 
 let groqClient = null;
 function getGroqClient() {
@@ -121,7 +149,7 @@ const { getFareData, fareFactsSection, fareEstimateBlock } = require('./fare-inf
 const routiePlanner = require('./routie-planner');
 const { createChatHandler } = require('./routie-chat');
 const { transcribeVoice, transcribeVoicePartial } = require('./routie-voice');
-const { uploadBuffer, destroyByUrl, isConfigured: cloudinaryConfigured } = require('./cloudinary-upload');
+const { uploadBuffer, destroyByUrl, isConfigured: cloudinaryConfigured, signCloudinaryParams } = require('./cloudinary-upload');
 
 // ---------------------------------------------------------------------------------------------------------------------
 // ROUTIE TUTORIALS - the ONLY procedures the chatbot may teach.
@@ -559,8 +587,7 @@ function haversineDistanceMeters(lat1, lon1, lat2, lon2) {
     return R * c;
 }
 
-const { createAuthMiddleware, getAuth } = require('./auth');
-const { getFirestore, FieldValue } = require('firebase-admin/firestore');
+const { createAuthMiddleware, getAuth, getFirestore, FieldValue } = require('./auth');
 const { EVENTS, sendEvent } = require('./mailer');
 const requireAuth = createAuthMiddleware();
 
@@ -1193,7 +1220,10 @@ function cleanupChatSessions() {
         }
     }
 }
-setInterval(cleanupChatSessions, 10 * 60 * 1000);
+if (!IS_WORKERS_RUNTIME && process.env.NODE_ENV !== 'test') {
+    const chatCleanupId = setInterval(cleanupChatSessions, 10 * 60 * 1000);
+    if (chatCleanupId && typeof chatCleanupId.unref === 'function') chatCleanupId.unref();
+}
 
 // Shared Route Planning API (Used by Planner & Routie)
 app.get('/api/plan-route', async (req, res) => {
@@ -1541,20 +1571,11 @@ app.post('/api/businesses/upload-photo', requireAuth, (req, res) => {
 
         try {
             const safeFileName = crypto.randomBytes(8).toString('hex');
-            let uploadBufferData = file.buffer;
-            try {
-                // Resize profile photo / logo to max 512px on upload to prevent bloated assets
-                uploadBufferData = await sharp(file.buffer)
-                    .resize(512, 512, { fit: 'inside', withoutEnlargement: true })
-                    .toBuffer();
-            } catch (resizeErr) {
-                console.warn('sharp resize failed for profile photo, using original buffer:', resizeErr.message);
-            }
-
             const { url: fileUrl } = await uploadBuffer(
-                uploadBufferData,
+                file.buffer,
                 `calzada/businesses/${businessId}`,
-                safeFileName
+                safeFileName,
+                { maxDim: 512, mimeType: realMime }
             );
 
             // Retire the photo this one replaces. Cloudinary assets are removed by public_id;
@@ -1631,21 +1652,13 @@ app.post('/api/businesses/upload-thumbnail', requireAuth, (req, res) => {
         }
 
         try {
-            let uploadBufferData = file.buffer;
-            // Downscale logos to max 512px; storefront photos to max 1280px
+            // Downscale logos to max 512px; storefront photos to max 1280px via Cloudinary transformation
             const maxDim = prefix === 'logo' ? 512 : 1280;
-            try {
-                uploadBufferData = await sharp(file.buffer)
-                    .resize(maxDim, maxDim, { fit: 'inside', withoutEnlargement: true })
-                    .toBuffer();
-            } catch (resizeErr) {
-                console.warn(`sharp resize failed for ${prefix}, using original buffer:`, resizeErr.message);
-            }
-
             const { url: fileUrl } = await uploadBuffer(
-                uploadBufferData,
+                file.buffer,
                 `calzada/businesses/${uid}`,
-                `${prefix}_${safeFileName}`
+                `${prefix}_${safeFileName}`,
+                { maxDim, mimeType: realMime }
             );
             return res.json({
                 success: true,
@@ -2369,22 +2382,8 @@ app.delete(['/api/user/photo', '/api/users/:uid/photo'], async (req, res) => {
 // =============================================
 // FEEDBACK NOTIFICATION & STORAGE API
 // =============================================
-const nodemailer = require('nodemailer');
+const { getEmailTransporter } = require('./email-transport');
 const { generateFeedbackEmailHtml, generateFeedbackThankYouEmailHtml, generateReminderEmailHtml, generateOwnerNotificationEmail } = require('./email-template');
-
-function getEmailTransporter() {
-    const user = process.env.GMAIL_USER;
-    const pass = process.env.GMAIL_APP_PASSWORD;
-
-    if (!user || !pass) {
-        return null;
-    }
-
-    return nodemailer.createTransport({
-        service: 'gmail',
-        auth: { user, pass }
-    });
-}
 
 // POST /api/feedback - Auth-gated: Submit feedback, save to Firestore, send admin notification & thank-you email
 app.post('/api/feedback', requireAuth, async (req, res) => {
@@ -2817,10 +2816,9 @@ app.post('/api/admin/cloudinary-sign', requireAuth, async (req, res) => {
     const apiSecret = String(process.env.CLOUDINARY_API_SECRET || 'stubbed_api_secret')
         .trim()
         .replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '');
-    const { v2: cloudinary } = require('cloudinary');
     // The signature covers the folder and the timestamp (valid about an hour), so an upload
     // can only land in this business's tour folder.
-    const signature = cloudinary.utils.api_sign_request({ folder, timestamp }, apiSecret);
+    const signature = signCloudinaryParams({ folder, timestamp }, apiSecret);
     return res.json({
         cloudName,
         apiKey,
@@ -3378,9 +3376,9 @@ function isCronAuthorized(req) {
         if (same(req.headers['authorization'], `Bearer ${cronSecret}`)) return true;
     }
 
-    // Local development only: a request from this computer, never on Vercel
+    // Local development only: a request from this computer, never on deployed Workers/Vercel
     const ip = req.ip || req.connection?.remoteAddress || '';
-    if (process.env.NODE_ENV !== 'test' && !process.env.VERCEL && (ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1')) {
+    if (process.env.NODE_ENV !== 'test' && !process.env.VERCEL && !IS_WORKERS_RUNTIME && (ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1')) {
         return true;
     }
 
@@ -3421,7 +3419,7 @@ app.post('/api/reminders/trigger', requireAuth, async (req, res) => {
 });
 
 // Recurring in-process reminders dispatch runner (every 60s) for persistent Node server runtimes
-if (process.env.NODE_ENV !== 'test') {
+if (!IS_WORKERS_RUNTIME && process.env.NODE_ENV !== 'test') {
     const reminderIntervalId = setInterval(async () => {
         try {
             await dispatchDueReminders();
@@ -3440,7 +3438,10 @@ app.use((req, res) => {
     if (req.path.startsWith('/api/')) {
         return res.status(404).json({ error: 'Not found' });
     }
-    res.status(404).sendFile(path.join(staticPublicPath, 'pages', '404.html'));
+    if (hasLocalPublicDir) {
+        return res.status(404).sendFile(path.join(staticPublicPath, 'pages', '404.html'));
+    }
+    res.status(404).send('Not found');
 });
 
 const PORT = process.env.PORT || 5000;

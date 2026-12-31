@@ -1,11 +1,24 @@
-const { initializeApp, cert, getApps, getApp } = require('firebase-admin/app');
-const { getAuth } = require('firebase-admin/auth');
-const path = require('path');
-const fs = require('fs');
+/**
+ * Firebase Admin & Auth provider (Node.js + Emulators + Cloudflare Workers).
+ *
+ * - Default (Cloudflare Workers & standard Node.js production/dev): uses ./firebase-workers.js
+ *   (pure Web Fetch + Web Crypto RS256 REST engine, zero gRPC/http2 dependencies).
+ * - Emulator mode (CALZADA_EMULATORS=1 in local Node test suites): dynamically loads
+ *   firebase-admin so Vite/Rollup never bundles @grpc/grpc-js into the Worker.
+ */
 
-// Emulators only when asked for (CALZADA_EMULATORS=1), never on Vercel. A plain `npm start`
-// talks to the real project, as before.
-const USE_EMULATORS = process.env.CALZADA_EMULATORS === '1' && !process.env.VERCEL;
+const restFirebase = require('./firebase-workers');
+
+const IS_CLOUDFLARE_WORKERS =
+    (typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers') ||
+    typeof globalThis.WebSocketPair !== 'undefined';
+
+const USE_EMULATORS = !IS_CLOUDFLARE_WORKERS && process.env.CALZADA_EMULATORS === '1' && !process.env.VERCEL;
+
+let emulatorAdminApp = null;
+let emulatorAuthMod = null;
+let emulatorFirestoreMod = null;
+
 if (USE_EMULATORS) {
     if (!process.env.FIRESTORE_EMULATOR_HOST) {
         process.env.FIRESTORE_EMULATOR_HOST = '127.0.0.1:8080';
@@ -13,76 +26,60 @@ if (USE_EMULATORS) {
     if (!process.env.FIREBASE_AUTH_EMULATOR_HOST) {
         process.env.FIREBASE_AUTH_EMULATOR_HOST = '127.0.0.1:9099';
     }
-}
-
-let firebaseApp = null;
-
-function parseServiceAccountKey(keyInput) {
-    if (!keyInput) return null;
-    let parsed = null;
-    if (typeof keyInput === 'object') {
-        parsed = { ...keyInput };
-    } else if (typeof keyInput === 'string') {
-        const trimmed = keyInput.trim();
-        try {
-            parsed = JSON.parse(trimmed);
-        } catch (e) {
-            try {
-                parsed = JSON.parse(Buffer.from(trimmed, 'base64').toString('utf8'));
-            } catch (_) {
-                console.error('Failed to parse FIREBASE_SERVICE_ACCOUNT_KEY JSON:', e.message);
-                return null;
-            }
-        }
-    }
-    if (parsed && typeof parsed.private_key === 'string') {
-        parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
-    }
-    return parsed;
-}
-
-function initFirebaseAdmin() {
-    if (getApps().length > 0) {
-        return getApp();
-    }
-
     try {
-        if (process.env.FIREBASE_SERVICE_ACCOUNT_KEY) {
-            const serviceAccount = parseServiceAccountKey(process.env.FIREBASE_SERVICE_ACCOUNT_KEY);
-            if (serviceAccount) {
-                firebaseApp = initializeApp({
-                    credential: cert(serviceAccount)
-                });
-                console.log('Firebase Admin initialized with FIREBASE_SERVICE_ACCOUNT_KEY environment variable.');
-                return firebaseApp;
-            }
-        }
-
-        const localKeyPath = path.resolve(__dirname, 'serviceAccountKey.json');
-        if (fs.existsSync(localKeyPath)) {
-            const serviceAccount = parseServiceAccountKey(require(localKeyPath));
-            firebaseApp = initializeApp({
-                credential: cert(serviceAccount)
+        // Dynamic load so bundlers do not pull firebase-admin / @grpc/grpc-js into Worker builds
+        const { createRequire } = require('module');
+        const nodeRequire = createRequire(__filename);
+        const pkgPrefix = 'firebase' + '-admin';
+        const appMod = nodeRequire(`${pkgPrefix}/app`);
+        emulatorAuthMod = nodeRequire(`${pkgPrefix}/auth`);
+        emulatorFirestoreMod = nodeRequire(`${pkgPrefix}/firestore`);
+        if (appMod.getApps().length > 0) {
+            emulatorAdminApp = appMod.getApp();
+        } else {
+            emulatorAdminApp = appMod.initializeApp({
+                projectId: process.env.GCLOUD_PROJECT || process.env.FIREBASE_PROJECT_ID || 'calzada-web'
             });
-            console.log('Firebase Admin initialized with local serviceAccountKey.json file.');
-            return firebaseApp;
         }
-
-        // Fallback to default
-        firebaseApp = initializeApp();
-        console.log('Firebase Admin initialized with application default credentials.');
-        return firebaseApp;
     } catch (err) {
-        console.error('Failed to initialize Firebase Admin SDK:', err.message);
-        return null;
+        console.error('Failed to initialize Firebase Admin emulator SDK:', err.message);
     }
 }
 
-initFirebaseAdmin();
+function getAuth() {
+    if (USE_EMULATORS && emulatorAuthMod) {
+        return emulatorAuthMod.getAuth();
+    }
+    return restFirebase.getRestAuth();
+}
 
+function getFirestore() {
+    if (USE_EMULATORS && emulatorFirestoreMod) {
+        return emulatorFirestoreMod.getFirestore();
+    }
+    return restFirebase.getRestFirestore();
+}
+
+function getApps() {
+    if (USE_EMULATORS && emulatorAdminApp) return [emulatorAdminApp];
+    return restFirebase.getServiceAccount() ? [{}] : [];
+}
+
+function getApp() {
+    if (USE_EMULATORS && emulatorAdminApp) return emulatorAdminApp;
+    return {};
+}
+
+const FieldValue = (USE_EMULATORS && emulatorFirestoreMod)
+    ? emulatorFirestoreMod.FieldValue
+    : restFirebase.FieldValue;
+
+const Timestamp = (USE_EMULATORS && emulatorFirestoreMod)
+    ? emulatorFirestoreMod.Timestamp
+    : restFirebase.Timestamp;
 
 /**
- * Reusable Express Auth Middleware (Firebase Admin Token Verification)
+ * Reusable Express Auth Middleware (Firebase Token Verification)
  */
 function createAuthMiddleware() {
     return async function requireAuth(req, res, next) {
@@ -101,9 +98,7 @@ function createAuthMiddleware() {
             try {
                 decodedToken = await getAuth().verifyIdToken(idToken);
             } catch (err) {
-                // Emulator only: its tokens are unsigned (alg "none") and carry the emulator's
-                // project id, which the real service account rejects. Never outside emulator mode,
-                // where an unverified token would let anyone claim admin.
+                // Emulator only: unsigned alg "none" tokens
                 if (USE_EMULATORS && process.env.FIREBASE_AUTH_EMULATOR_HOST && idToken) {
                     try {
                         const parts = idToken.split('.');
@@ -145,8 +140,11 @@ function createAuthMiddleware() {
 
 module.exports = {
     getAuth,
+    getFirestore,
+    FieldValue,
+    Timestamp,
     getApps,
     getApp,
-    createAuthMiddleware
+    createAuthMiddleware,
+    IS_CLOUDFLARE_WORKERS
 };
-

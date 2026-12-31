@@ -28,14 +28,23 @@ let transitRoutesData = { routes: [] };
 let coverageData = { bbox: [121.140022, 14.186224, 121.183498, 14.209970] };
 
 try {
-    if (fs.existsSync(routesPath)) {
+    if (typeof fs.existsSync === 'function' && fs.existsSync(routesPath)) {
         transitRoutesData = JSON.parse(fs.readFileSync(routesPath, 'utf8'));
+    } else {
+        transitRoutesData = require('../public/data/transit-routes.json');
     }
-    if (fs.existsSync(coveragePath)) {
+    if (typeof fs.existsSync === 'function' && fs.existsSync(coveragePath)) {
         coverageData = JSON.parse(fs.readFileSync(coveragePath, 'utf8'));
+    } else {
+        coverageData = require('../public/data/coverage.json');
     }
 } catch (err) {
-    console.error('[traffic] Failed to load initial data:', err.message);
+    try {
+        transitRoutesData = require('../public/data/transit-routes.json');
+        coverageData = require('../public/data/coverage.json');
+    } catch (err2) {
+        console.error('[traffic] Failed to load initial data:', err.message);
+    }
 }
 
 // Coverage Bounding Box padded by 2 km
@@ -471,20 +480,21 @@ function decodeVectorTile(buf, z, x, y) {
     return out;
 }
 
-function fetchBuffer(url, timeoutMs) {
-    return new Promise((resolve) => {
-        const req = https.get(url, (r) => {
-            if (r.statusCode !== 200) {
-                r.resume();
-                return resolve({ ok: false, status: r.statusCode });
-            }
-            const chunks = [];
-            r.on('data', (c) => chunks.push(c));
-            r.on('end', () => resolve({ ok: true, buf: Buffer.concat(chunks) }));
-        });
-        req.on('error', (err) => resolve({ ok: false, error: err.message }));
-        req.setTimeout(timeoutMs, () => { req.destroy(); resolve({ ok: false, error: 'timeout' }); });
-    });
+async function fetchBuffer(url, timeoutMs) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        const resp = await fetch(url, { signal: controller.signal });
+        if (!resp.ok) {
+            return { ok: false, status: resp.status };
+        }
+        const ab = await resp.arrayBuffer();
+        return { ok: true, buf: Buffer.from(ab) };
+    } catch (err) {
+        return { ok: false, error: err && err.name === 'AbortError' ? 'timeout' : (err ? err.message : 'fetch_error') };
+    } finally {
+        clearTimeout(timer);
+    }
 }
 
 // Deterministic stretches for TRAFFIC_MOCK=1 (no fixture): normal, slow, heavy, stopped, heavy, normal
@@ -542,26 +552,20 @@ function createTrafficRouter({ adminDb } = {}) {
         const apiKey = process.env.TOMTOM_API_KEY;
         const upstreamUrl = `https://api.tomtom.com/traffic/map/4/tile/flow/relative0/${z}/${x}/${y}.png?key=${encodeURIComponent(apiKey)}&tileSize=256`;
 
-        const request = https.get(upstreamUrl, (upRes) => {
-            if (upRes.statusCode !== 200) {
-                console.warn(`[traffic] TomTom tile status ${upRes.statusCode} for ${z}/${x}/${y}`);
-                upRes.resume();
-                return res.status(upRes.statusCode === 404 ? 404 : 502).send('Upstream tile error');
+        fetchBuffer(upstreamUrl, 4000).then((tileRes) => {
+            if (!tileRes.ok) {
+                if (tileRes.error === 'timeout') {
+                    return !res.headersSent && res.status(504).send('Tile request timeout');
+                }
+                if (tileRes.status) {
+                    console.warn(`[traffic] TomTom tile status ${tileRes.status} for ${z}/${x}/${y}`);
+                    return !res.headersSent && res.status(tileRes.status === 404 ? 404 : 502).send('Upstream tile error');
+                }
+                console.error('[traffic] TomTom tile proxy error:', tileRes.error);
+                return !res.headersSent && res.status(502).send('Upstream error');
             }
-            upRes.pipe(res);
-        });
-
-        request.on('error', (err) => {
-            console.error('[traffic] TomTom tile proxy error:', err.message);
             if (!res.headersSent) {
-                res.status(502).send('Upstream error');
-            }
-        });
-
-        request.setTimeout(4000, () => {
-            request.destroy();
-            if (!res.headersSent) {
-                res.status(504).send('Tile request timeout');
+                res.send(tileRes.buf);
             }
         });
     });
@@ -659,49 +663,38 @@ function createTrafficRouter({ adminDb } = {}) {
         const routingUrl = `https://api.tomtom.com/routing/1/calculateRoute/${startParam}:${endParam}/json?key=${encodeURIComponent(apiKey)}&traffic=true&travelMode=car&routeType=fastest&computeTravelTimeFor=all`;
 
         try {
-            const result = await new Promise((resolve) => {
-                const reqUpstream = https.request(
-                    routingUrl,
-                    {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'Content-Length': Buffer.byteLength(postBody)
-                        },
-                        timeout: 4000
-                    },
-                    (resUpstream) => {
-                        let data = '';
-                        resUpstream.on('data', (c) => (data += c));
-                        resUpstream.on('end', () => {
-                            if (resUpstream.statusCode !== 200) {
-                                console.error(`[traffic] TomTom calculateRoute error status ${resUpstream.statusCode}:`, data.slice(0, 200));
-                                return resolve({ live: false, reason: `upstream_${resUpstream.statusCode}` });
-                            }
-                            try {
-                                const parsed = JSON.parse(data);
-                                resolve({ live: true, data: parsed });
-                            } catch (e) {
-                                resolve({ live: false, reason: 'json_parse_error' });
-                            }
-                        });
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 4000);
+            let result;
+            try {
+                const respUpstream = await fetch(routingUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: postBody,
+                    signal: controller.signal
+                });
+                const dataText = await respUpstream.text();
+                if (!respUpstream.ok) {
+                    console.error(`[traffic] TomTom calculateRoute error status ${respUpstream.status}:`, dataText.slice(0, 200));
+                    result = { live: false, reason: `upstream_${respUpstream.status}` };
+                } else {
+                    try {
+                        result = { live: true, data: JSON.parse(dataText) };
+                    } catch (_) {
+                        result = { live: false, reason: 'json_parse_error' };
                     }
-                );
-
-                reqUpstream.on('error', (err) => {
-                    console.error('[traffic] TomTom routing request error:', err.message);
-                    resolve({ live: false, reason: 'upstream_error' });
-                });
-
-                reqUpstream.on('timeout', () => {
-                    reqUpstream.destroy();
+                }
+            } catch (err) {
+                if (err && err.name === 'AbortError') {
                     console.warn('[traffic] TomTom routing request timed out (4s)');
-                    resolve({ live: false, reason: 'timeout' });
-                });
-
-                reqUpstream.write(postBody);
-                reqUpstream.end();
-            });
+                    result = { live: false, reason: 'timeout' };
+                } else {
+                    console.error('[traffic] TomTom routing request error:', err ? err.message : 'unknown');
+                    result = { live: false, reason: 'upstream_error' };
+                }
+            } finally {
+                clearTimeout(timer);
+            }
 
             if (!result.live || !result.data || !result.data.routes || !result.data.routes[0]) {
                 return res.json({ live: false, reason: result.reason || 'no_route_found' });

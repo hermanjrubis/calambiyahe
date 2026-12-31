@@ -38,8 +38,7 @@
 
 const crypto = require('crypto');
 const express = require('express');
-const { getFirestore, Timestamp } = require('firebase-admin/firestore');
-const { getAuth } = require('./auth');
+const { getAuth, getFirestore, Timestamp, IS_CLOUDFLARE_WORKERS } = require('./auth');
 const { sendEvent } = require('./mailer');
 
 const RESET_STEPS_SEC = [60, 120];   // wait after the 1st and the 2nd email of an hour
@@ -54,7 +53,7 @@ const CONTINUE_URL = `${process.env.PRODUCTION_ORIGIN || 'https://calzadaph.com'
 // Every answer takes at least this long (tests set RESET_MIN_ANSWER_MS=0)
 const MIN_ANSWER_MS = process.env.RESET_MIN_ANSWER_MS !== undefined ? Math.max(0, Number(process.env.RESET_MIN_ANSWER_MS) || 0) : 2500;
 const PRODUCTION_ORIGIN = process.env.PRODUCTION_ORIGIN || 'https://calzadaph.com';
-const IS_DEPLOYED = !!process.env.VERCEL;
+const IS_DEPLOYED = Boolean(process.env.VERCEL || IS_CLOUDFLARE_WORKERS);
 const GENERIC_MESSAGE = 'If an account with a password exists for this email, a reset link is on its way.';
 
 const hashEmail = (email) => crypto.createHash('sha256').update(`calzada-reset:${email}`).digest('hex');
@@ -198,7 +197,8 @@ function registerPasswordReset(app) {
             return res.status(400).json({ ok: false, error: 'invalid_email' });
         }
         // Same for every address: server mail is either set up or not
-        if (!process.env.GMAIL_APP_PASSWORD && process.env.VERCEL) {
+        const hasMailSecret = Boolean(process.env.GMAIL_APP_PASSWORD || process.env.BREVO_API_KEY || process.env.RESEND_API_KEY);
+        if (!hasMailSecret && IS_DEPLOYED) {
             return res.status(503).json({ ok: false, fallback: 'client' });
         }
 

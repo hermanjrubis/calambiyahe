@@ -1,22 +1,23 @@
 name: Dispatch Travel Reminders
 
 on:
-  schedule:
-    # Runs every 5 minutes (standard GitHub Actions cron)
-    - cron: '*/5 * * * *'
   workflow_dispatch:
 
+# Note: Travel reminders are now dispatched automatically every minute (* * * * *)
+# by Cloudflare Workers Cron Triggers (configured in cloudflare.config.ts).
+# This manual workflow remains available for on-demand trigger testing if CRON_SECRET is set.
 jobs:
   dispatch:
     runs-on: ubuntu-latest
     steps:
       - name: Trigger Reminders Dispatch
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
         run: |
-          SECRET="${{ secrets.CRON_SECRET }}"
-          if [ -z "$SECRET" ]; then
-            SECRET="calzada-travel-reminders-dispatch-cron-key-2026"
+          if [ -z "$CRON_SECRET" ]; then
+            echo "CRON_SECRET is not set in GitHub Actions secrets; Cloudflare Cron Triggers handle scheduled dispatch."
+            exit 0
           fi
-          echo "Triggering travel reminders dispatch endpoint..."
-          curl -s -X POST "https://calzadaph.com/api/reminders/dispatch" \
-            -H "X-Cron-Secret: $SECRET" \
+          curl -s -f -X POST "https://calzadaph.com/api/reminders/dispatch" \
+            -H "X-Cron-Secret: $CRON_SECRET" \
             -H "Content-Type: application/json"

@@ -20,7 +20,7 @@
  * is removed the next day.
  */
 
-const { getFirestore, Timestamp } = require('firebase-admin/firestore');
+const { getFirestore, Timestamp } = require('./auth');
 
 const ROUTE_HISTORY_MONTHS = 12;
 const RECORDS_MONTHS = 12; // sign-in records, email log, feedback

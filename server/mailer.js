@@ -3,9 +3,8 @@
  * Handles idempotent event email dispatch, template rendering, logging, and Gmail daily limit monitoring.
  */
 
-const nodemailer = require('nodemailer');
-const { getFirestore } = require('firebase-admin/firestore');
-const { getAuth } = require('firebase-admin/auth');
+const { getFirestore, getAuth, IS_CLOUDFLARE_WORKERS } = require('./auth');
+const { getEmailTransporter } = require('./email-transport');
 const { renderEventEmail, generateOwnerNotificationEmail } = require('./email-template');
 
 // Event Catalog with subjects and recipient roles
@@ -78,19 +77,7 @@ const EVENTS = {
     }
 };
 
-function getEmailTransporter() {
-    const user = process.env.GMAIL_USER || 'thecalzada@gmail.com';
-    const pass = process.env.GMAIL_APP_PASSWORD;
-
-    if (!pass) {
-        return null;
-    }
-
-    return nodemailer.createTransport({
-        service: 'gmail',
-        auth: { user, pass }
-    });
-}
+// getEmailTransporter is imported from ./email-transport
 
 /**
  * Check count of emails sent/logged today and warn if > 400 (Gmail limit ~500/day)
@@ -334,7 +321,7 @@ async function sendEvent(eventName, options = {}) {
     }
 
     // If explicitly set to 'false' in .env, allow sending real emails even on localhost
-    const isDryRun = process.env.DRY_RUN_EMAIL === 'true' || (!process.env.VERCEL && process.env.DRY_RUN_EMAIL !== 'false');
+    const isDryRun = process.env.DRY_RUN_EMAIL === 'true' || (!process.env.VERCEL && !IS_CLOUDFLARE_WORKERS && process.env.DRY_RUN_EMAIL !== 'false');
 
     // 4. Handle DRY_RUN_EMAIL=true
     if (isDryRun) {

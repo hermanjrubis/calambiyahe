@@ -27,10 +27,14 @@ let barangaysData = null;
 let defaultPlacesData = [];
 try {
     const pPath = path.resolve(__dirname, 'data/places.json');
-    if (fs.existsSync(pPath)) {
+    if (typeof fs.existsSync === 'function' && fs.existsSync(pPath)) {
         defaultPlacesData = JSON.parse(fs.readFileSync(pPath, 'utf8'));
+    } else {
+        defaultPlacesData = require('./data/places.json');
     }
-} catch (_) {}
+} catch (_) {
+    try { defaultPlacesData = require('./data/places.json'); } catch (__) {}
+}
 
 try {
     transitEngine = require('../public/js/transit-engine.js');
